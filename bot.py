@@ -47,9 +47,18 @@ async def panel(bot, store, game):
     game_id = game["id"]
     header = f"🎅 Секретний Санта\nБюджет до {game['budget']} грн."
     if status == "open":
+        try:
+            expected = await bot.get_chat_member_count(game["chat_id"]) - 1
+        except TelegramAPIError as error:
+            log.warning("Could not check member count in chat %s: %s", game["chat_id"], error)
+            expected = None
+        ready = len(store.ready_users(game_id))
+        progress = f"Готових учасників — {ready}"
+        if expected is not None:
+            progress += f" з {expected}"
         link = await create_start_link(bot, game_id)
         return (
-            f"{header}\nГотових учасників — {len(store.ready_users(game_id))}.",
+            f"{header}\n{progress}",
             keyboard(
                 [InlineKeyboardButton(text="Долучитися", url=link)],
                 [button("Провести жеребкування", "draw", game_id)],
@@ -79,6 +88,8 @@ async def refresh_panel(bot, store, game_id):
         return
     try:
         text, markup = await panel(bot, store, game)
+        if store.game(game_id)["status"] != game["status"]:
+            return
         await bot.edit_message_text(
             chat_id=game["chat_id"], message_id=game["message_id"], text=text, reply_markup=markup
         )
@@ -356,15 +367,24 @@ async def draw_if_ready(bot, store, game):
     return True
 
 
-async def check_open_games(bot, store):
+@router.message(F.chat.type.in_(GROUPS), F.new_chat_members | F.left_chat_member)
+async def group_members_changed(message: Message, bot: Bot, store: Store):
+    game = store.current_game(message.chat.id)
+    if game is not None and game["status"] == "open" and not await draw_if_ready(bot, store, game):
+        await refresh_panel(bot, store, game["id"])
+
+
+async def check_open_games(bot, store, *, refresh_pending=False):
     for game in store.open_games():
-        await draw_if_ready(bot, store, game)
+        if not await draw_if_ready(bot, store, game) and refresh_pending:
+            await refresh_panel(bot, store, game["id"])
 
 
 async def retry_automatic_draws(bot, store):
+    await check_open_games(bot, store, refresh_pending=True)
     while True:
-        await check_open_games(bot, store)
         await asyncio.sleep(60)
+        await check_open_games(bot, store)
 
 
 @router.callback_query(F.data.regexp(rf"^(draw|cancel|finish):{GAME_ID}$"))

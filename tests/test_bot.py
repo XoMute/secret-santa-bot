@@ -344,6 +344,7 @@ async def test_management_and_private_actions_require_correct_context(telegram):
     panel, game_id = await telegram.create_game()
     profile = await telegram.register(game_id, 1)
     other_panel, _ = await telegram.create_game(10, OTHER_GROUP)
+    request_count = len(telegram.requests)
 
     await telegram.click(1, panel, "cancel", game_id)
     assert "організатору" in telegram.last_alert().text
@@ -355,11 +356,31 @@ async def test_management_and_private_actions_require_correct_context(telegram):
     assert "приватному чаті" in telegram.last_alert().text
     await telegram.click(99, profile.model_copy(update={"chat": private(99)}), "wishes", game_id)
     assert "посилання на вступ" in telegram.last_alert().text
-    assert not any(isinstance(request, GetChatMemberCount) for request in telegram.requests)
+    assert not any(isinstance(request, GetChatMemberCount) for request in telegram.requests[request_count:])
     telegram.member_counts[GROUP.id] = 2
     await telegram.click(10, panel, "draw", game_id)
     assert "щонайменше троє" in telegram.last_alert().text
     assert telegram.store.game(game_id)["status"] == "open"
+
+
+async def test_registration_panel_shows_ready_count_out_of_group_size(telegram):
+    panel, game_id = await telegram.create_game()
+    assert panel.text.splitlines()[-1] == "Готових учасників — 0 з 4"
+
+    profile = await telegram.register(game_id, 1)
+    updated = next(request for request in reversed(telegram.requests) if isinstance(request, EditMessageText))
+    assert updated.message_id == panel.message_id
+    assert updated.text.splitlines()[-1] == "Готових учасників — 1 з 4"
+
+    await telegram.click(1, profile, "leave", game_id)
+    updated = next(request for request in reversed(telegram.requests) if isinstance(request, EditMessageText))
+    assert updated.text.splitlines()[-1] == "Готових учасників — 0 з 4"
+
+    telegram.member_counts[GROUP.id] = 6
+    await check_open_games(telegram.bot, telegram.store, refresh_pending=True)
+    updated = next(request for request in reversed(telegram.requests) if isinstance(request, EditMessageText))
+    assert updated.message_id == panel.message_id
+    assert updated.text.splitlines()[-1] == "Готових учасників — 0 з 5"
 
 
 @pytest.mark.parametrize("group_size", [3, 5])
