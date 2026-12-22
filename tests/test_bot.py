@@ -196,6 +196,17 @@ async def test_only_initiator_can_reply_to_latest_budget_prompt(telegram):
     assert telegram.store.current_game(GROUP.id)["id"] == game["id"]
 
 
+async def test_group_start_asks_budget_immediately(telegram):
+    (prompt,) = await telegram.say(10, GROUP, "/start@test_santa_bot")
+    assert "який бюджет подарунка?" in prompt.text
+    assert telegram.store.current_game(GROUP.id) is None
+    (panel,) = await telegram.say(10, GROUP, "1000", reply=prompt)
+    assert panel.reply_markup.inline_keyboard[0][0].text == "Долучитися"
+    (existing,) = await telegram.say(11, GROUP, "/start@test_santa_bot")
+    assert existing.reply_markup == panel.reply_markup
+    assert telegram.store.current_game(GROUP.id)["organizer_id"] == 10
+
+
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [("", "відкрий посилання"), ("invalid", "недійсне"), ("a" * 32, "не знайдено")],

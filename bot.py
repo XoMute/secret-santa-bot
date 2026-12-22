@@ -184,7 +184,12 @@ async def ask_budget(message, user, bot, store):
 
 
 @router.message(F.chat.type.in_(GROUPS), F.text.regexp(r"(?i)^\s*запрягай\s+оленів[.!\s]*$"))
-async def start_game_phrase(message: Message, bot: Bot, store: Store):
+@router.message(F.chat.type.in_(GROUPS), CommandStart())
+async def start_game_message(
+    message: Message, bot: Bot, store: Store, command: CommandObject | None = None
+):
+    if command is not None and command.args is not None:
+        return
     if message.sender_chat or message.from_user is None:
         await message.reply("Щоб почати гру, напиши від свого імені.")
         return
