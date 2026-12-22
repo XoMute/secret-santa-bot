@@ -214,23 +214,32 @@ class Store:
             )
             return self.participant(game_id, user_id)
 
-    def manage(self, game_id, chat_id, user_id, action):
+    def management_target(self, game_id, chat_id, user_id, action):
+        game = self.game(game_id)
+        if game["chat_id"] != chat_id or game["organizer_id"] != user_id:
+            raise GameError("Ця дія доступна організатору гри в її групі.")
+
+        required_status, next_status = {
+            "draw": ("open", "drawn"),
+            "cancel": ("open", "cancelled"),
+            "finish": ("drawn", "finished"),
+        }[action]
+        if game["status"] != required_status:
+            raise GameError("Ця дія вже недоступна.")
+        return next_status
+
+    def manage(self, game_id, chat_id, user_id, action, *, expected_count=None):
         with self.transaction():
-            game = self.game(game_id)
-            if game["chat_id"] != chat_id or game["organizer_id"] != user_id:
-                raise GameError("Ця дія доступна організатору гри в її групі.")
-
-            required_status, next_status = {
-                "draw": ("open", "drawn"),
-                "cancel": ("open", "cancelled"),
-                "finish": ("drawn", "finished"),
-            }[action]
-            if game["status"] != required_status:
-                raise GameError("Ця дія вже недоступна.")
-
+            next_status = self.management_target(game_id, chat_id, user_id, action)
             givers = []
             if action == "draw":
                 givers = self.ready_users(game_id)
+                if expected_count is not None and len(givers) != expected_count:
+                    raise GameError(
+                        f"Завершили реєстрацію — {len(givers)}. "
+                        f"Учасників у групі без бота — {expected_count}. "
+                        "Жеребкування почнеться, коли ці числа збігатимуться."
+                    )
                 if len(givers) < self.minimum_participants:
                     minimum = "двоє" if self.minimum_participants == 2 else "троє"
                     raise GameError(f"Для жеребкування потрібні щонайменше {minimum} готових учасників.")

@@ -324,10 +324,20 @@ async def manage_game(callback: CallbackQuery, bot: Bot, store: Store):
     if callback.message is None or callback.message.chat.type not in GROUPS:
         await callback.answer("Керуй грою в її групі.", show_alert=True)
         return
+    chat_id = callback.message.chat.id
+    organizer_id = callback.from_user.id
     try:
-        givers = store.manage(game_id, callback.message.chat.id, callback.from_user.id, action)
+        expected_count = None
+        if action == "draw":
+            store.management_target(game_id, chat_id, organizer_id, action)
+            expected_count = await bot.get_chat_member_count(chat_id) - 1
+        givers = store.manage(game_id, chat_id, organizer_id, action, expected_count=expected_count)
     except GameError as error:
         await callback.answer(str(error), show_alert=True)
+        return
+    except TelegramAPIError as error:
+        log.warning("Could not check member count in chat %s: %s", chat_id, error)
+        await callback.answer("Не вдалося перевірити кількість учасників у групі. Спробуй ще раз.", show_alert=True)
         return
     try:
         await callback.answer()

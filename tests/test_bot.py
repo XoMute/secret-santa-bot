@@ -6,7 +6,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, GetMe, SendMessage
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, GetChatMemberCount, GetMe, SendMessage
 from aiogram.types import Chat, ForceReply, InlineKeyboardMarkup, Message, Update, User
 
 from bot import router
@@ -34,6 +34,7 @@ class Telegram(BaseSession):
         self.requests = []
         self.messages = []
         self.chats = {}
+        self.member_counts = {GROUP.id: 4, OTHER_GROUP.id: 4}
         self.failures = []
         result_type = GetMe.__returning__
         required_flags = {
@@ -58,6 +59,8 @@ class Telegram(BaseSession):
                 raise failure(method)
         if isinstance(method, GetMe):
             return self.bot_info
+        if isinstance(method, GetChatMemberCount):
+            return self.member_counts[method.chat_id]
         if isinstance(method, (AnswerCallbackQuery, EditMessageText)):
             return True
         assert isinstance(method, SendMessage), type(method)
@@ -348,9 +351,44 @@ async def test_management_and_private_actions_require_correct_context(telegram):
     assert "приватному чаті" in telegram.last_alert().text
     await telegram.click(99, profile.model_copy(update={"chat": private(99)}), "wishes", game_id)
     assert "посилання на вступ" in telegram.last_alert().text
+    assert not any(isinstance(request, GetChatMemberCount) for request in telegram.requests)
+    telegram.member_counts[GROUP.id] = 2
     await telegram.click(10, panel, "draw", game_id)
     assert "щонайменше троє" in telegram.last_alert().text
     assert telegram.store.game(game_id)["status"] == "open"
+
+
+@pytest.mark.parametrize("group_size", [3, 5])
+async def test_draw_requires_ready_count_to_match_group_without_bot(telegram, group_size):
+    panel, game_id = await telegram.create_game()
+    for user in (1, 2, 3):
+        await telegram.register(game_id, user)
+    telegram.member_counts[GROUP.id] = group_size
+
+    assert await telegram.click(10, panel, "draw", game_id) == []
+    alert = telegram.last_alert()
+    assert "Завершили реєстрацію — 3." in alert.text
+    assert f"Учасників у групі без бота — {group_size - 1}." in alert.text
+    assert telegram.store.game(game_id)["status"] == "open"
+    assert all(telegram.store.recipient(game_id, user) is None for user in (1, 2, 3))
+
+    telegram.member_counts[GROUP.id] = 4
+    results = await telegram.click(10, panel, "draw", game_id)
+    assert {message.chat.id for message in results} == {1, 2, 3}
+
+
+async def test_member_count_error_leaves_game_open_for_retry(telegram):
+    panel, game_id = await telegram.create_game()
+    for user in (1, 2, 3):
+        await telegram.register(game_id, user)
+    telegram.failures.append((
+        lambda request: isinstance(request, GetChatMemberCount),
+        lambda request: TelegramBadRequest(request, "member count unavailable"),
+    ))
+    assert await telegram.click(10, panel, "draw", game_id) == []
+    assert "Не вдалося перевірити кількість" in telegram.last_alert().text
+    assert telegram.store.game(game_id)["status"] == "open"
+    assert len(await telegram.click(10, panel, "draw", game_id)) == 3
 
 
 async def test_draw_notifies_only_ready_players_and_preserves_result(telegram):
