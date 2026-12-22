@@ -25,11 +25,16 @@ router = Router()
 GROUPS = {ChatType.GROUP, ChatType.SUPERGROUP}
 GAME_ID = r"[0-9a-f]{32}"
 START_GAME = "Запрягай оленів"
+START_PANEL_TEXT = "Готові до Секретного Санти?"
+BUDGET_QUESTION = "Який бюджет? Цілим числом, в гривнях"
 WAITING_FOR_BUDGET = "Олені вже полетіли. Відповідай на «Який бюджет?»."
 
 
 def keyboard(*rows):
     return InlineKeyboardMarkup(inline_keyboard=[list(row) for row in rows])
+
+
+START_PANEL_MARKUP = keyboard([InlineKeyboardButton(text=START_GAME, callback_data="start_game")])
 
 
 def button(label, action, game_id):
@@ -170,11 +175,18 @@ async def group_command(message: Message, command: CommandObject, bot: Bot, stor
     elif store.budget_prompt(message.chat.id) is not None:
         await message.answer(WAITING_FOR_BUDGET)
     else:
-        start_panel = await message.answer(
-            "Готові до Секретного Санти?",
-            reply_markup=keyboard([InlineKeyboardButton(text=START_GAME, callback_data="start_game")]),
-        )
+        start_panel = await message.answer(START_PANEL_TEXT, reply_markup=START_PANEL_MARKUP)
         store.remember_start_panel(message.chat.id, start_panel.message_id)
+
+
+async def edit_start_panels(bot, chat_id, panel_ids, text, markup=None):
+    for message_id in panel_ids:
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id, text=text, reply_markup=markup
+            )
+        except TelegramAPIError as error:
+            log.warning("Could not update start panel in chat %s: %s", chat_id, error)
 
 
 async def ask_budget(message, user, bot, store, *, clicked=False):
@@ -185,21 +197,20 @@ async def ask_budget(message, user, bot, store, *, clicked=False):
         return
     if not store.reserve_budget_prompt(chat_id, user.id):
         raise GameError(WAITING_FOR_BUDGET)
-    try:
-        prompt = await message.answer("Олені полетіли 🦌\nЯкий бюджет?", reply_markup=ForceReply())
-    except TelegramAPIError:
-        store.release_budget_prompt(chat_id)
-        raise
-    store.set_budget_prompt(chat_id, prompt.message_id)
 
-    panel_ids = set(store.take_start_panels(chat_id))
+    panel_ids = set(store.start_panel_ids(chat_id))
     if clicked:
         panel_ids.add(message.message_id)
-    for message_id in panel_ids:
-        try:
-            await bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id)
-        except TelegramAPIError as error:
-            log.warning("Could not remove a start button in chat %s: %s", chat_id, error)
+    await edit_start_panels(bot, chat_id, panel_ids, "Олені полетіли 🦌")
+
+    try:
+        prompt = await message.answer(BUDGET_QUESTION, reply_markup=ForceReply())
+    except TelegramAPIError:
+        store.release_budget_prompt(chat_id)
+        await edit_start_panels(bot, chat_id, panel_ids, START_PANEL_TEXT, START_PANEL_MARKUP)
+        raise
+    store.set_budget_prompt(chat_id, prompt.message_id)
+    store.clear_start_panels(chat_id)
 
 
 @router.message(F.chat.type.in_(GROUPS), F.text.regexp(r"(?i)^\s*запрягай\s+оленів[.!\s]*$"))

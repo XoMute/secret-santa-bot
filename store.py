@@ -134,13 +134,16 @@ class Store:
     def remember_start_panel(self, chat_id, message_id):
         self.db.execute("INSERT INTO start_panels VALUES (?, ?)", (chat_id, message_id))
 
-    def take_start_panels(self, chat_id):
+    def start_panel_ids(self, chat_id):
         return [
             row["message_id"]
             for row in self.db.execute(
-                "DELETE FROM start_panels WHERE chat_id = ? RETURNING message_id", (chat_id,)
-            ).fetchall()
+                "SELECT message_id FROM start_panels WHERE chat_id = ?", (chat_id,)
+            )
         ]
+
+    def clear_start_panels(self, chat_id):
+        self.db.execute("DELETE FROM start_panels WHERE chat_id = ?", (chat_id,))
 
     def set_panel(self, game_id, message_id):
         self.db.execute("UPDATE games SET message_id = ? WHERE id = ?", (message_id, game_id))

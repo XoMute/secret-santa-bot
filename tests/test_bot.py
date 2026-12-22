@@ -6,7 +6,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.methods import AnswerCallbackQuery, EditMessageReplyMarkup, EditMessageText, GetMe, SendMessage
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, GetMe, SendMessage
 from aiogram.types import Chat, ForceReply, InlineKeyboardMarkup, Message, Update, User
 
 from bot import router
@@ -58,7 +58,7 @@ class Telegram(BaseSession):
                 raise failure(method)
         if isinstance(method, GetMe):
             return self.bot_info
-        if isinstance(method, (AnswerCallbackQuery, EditMessageReplyMarkup, EditMessageText)):
+        if isinstance(method, (AnswerCallbackQuery, EditMessageText)):
             return True
         assert isinstance(method, SendMessage), type(method)
         markup = method.reply_markup
@@ -184,17 +184,18 @@ async def test_first_valid_budget_reply_from_any_member_wins(telegram):
     (first_menu,) = await telegram.say(10, GROUP, "/start")
     (second_menu,) = await telegram.say(11, GROUP, "/santa")
     (prompt,) = await telegram.click(10, first_menu, "start_game")
-    assert prompt.text == "Олені полетіли 🦌\nЯкий бюджет?"
+    assert prompt.text == "Який бюджет? Цілим числом, в гривнях"
     questions = [request for request in telegram.requests if isinstance(request, SendMessage)
                  and request.text == prompt.text]
     assert len(questions) == 1
     assert isinstance(questions[0].reply_markup, ForceReply)
     assert not questions[0].reply_markup.selective
-    removed_buttons = {
-        request.message_id for request in telegram.requests
-        if isinstance(request, EditMessageReplyMarkup) and request.reply_markup is None
-    }
-    assert removed_buttons == {first_menu.message_id, second_menu.message_id}
+    edits = [
+        request for request in telegram.requests[:telegram.requests.index(questions[0])]
+        if isinstance(request, EditMessageText)
+    ]
+    assert {edit.message_id for edit in edits} == {first_menu.message_id, second_menu.message_id}
+    assert all(edit.text == "Олені полетіли 🦌" and edit.reply_markup is None for edit in edits)
 
     assert await telegram.click(11, second_menu, "start_game") == []
     assert "Який бюджет?" in telegram.last_alert().text
@@ -211,6 +212,23 @@ async def test_first_valid_budget_reply_from_any_member_wins(telegram):
     assert (game["organizer_id"], game["budget"]) == (10, 1450)
     assert await telegram.say(10, GROUP, "2000", reply=prompt) == []
     assert telegram.store.current_game(GROUP.id)["budget"] == 1450
+
+
+async def test_failed_budget_question_restores_the_start_button(telegram):
+    (menu,) = await telegram.say(10, GROUP, "/start")
+    telegram.failures.append((
+        lambda request: isinstance(request, SendMessage) and request.text.startswith("Який бюджет?"),
+        lambda request: TelegramBadRequest(request, "simulated send failure"),
+    ))
+    with pytest.raises(TelegramBadRequest, match="simulated send failure"):
+        await telegram.click(10, menu, "start_game")
+    restored = telegram.requests[-1]
+    assert isinstance(restored, EditMessageText)
+    assert restored.message_id == menu.message_id
+    assert restored.text == menu.text
+    assert restored.reply_markup == menu.reply_markup
+    (prompt,) = await telegram.click(10, menu, "start_game")
+    assert prompt.text == "Який бюджет? Цілим числом, в гривнях"
 
 
 async def test_group_start_shows_button_before_asking_budget(telegram):
