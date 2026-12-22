@@ -268,7 +268,7 @@ async def test_join_link_works_in_private_without_membership_lookup(telegram):
     (wishes_prompt,) = await telegram.say(17, private(17), "  Дмитро Коваль  ", reply=name_prompt)
     assert "Що хочеш від Санти? Давай тільки без вина, його вистачить." in wishes_prompt.text
     assert wishes_prompt.text.splitlines()[-2:] == [
-        "Маєш посилання? Кидай одразу його",
+        "Маєш посилання? Кидай одразу його.",
         "Бюджет подарунка — до 1000 грн.",
     ]
     assert telegram.store.participant(game_id, 17)["name"] == "Дмитро Коваль"
@@ -315,7 +315,7 @@ async def test_edit_both_profile_fields_leave_and_rejoin(telegram):
     (updated_profile,) = await telegram.say(1, private(1), "Дмитро Коваль", reply=name_prompt)
     (wishes_prompt,) = await telegram.click(1, updated_profile, "wishes", game_id)
     assert wishes_prompt.text.splitlines()[-2:] == [
-        "Маєш посилання? Кидай одразу його",
+        "Маєш посилання? Кидай одразу його.",
         "Бюджет подарунка — до 1000 грн.",
     ]
     wishes = "Настільна гра https://example.com/game"
