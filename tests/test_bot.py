@@ -417,21 +417,47 @@ async def test_member_count_error_leaves_game_open_for_retry(telegram):
     assert len(await telegram.click(10, panel, "draw", game_id)) == 3
 
 
-async def test_last_completed_registration_automatically_draws_and_notifies_each_player(telegram):
+@pytest.mark.parametrize("participant_count", [3, 4])
+async def test_last_completed_registration_automatically_draws_one_cycle(telegram, monkeypatch, participant_count):
+    if participant_count == 4:
+        # Reversing a list of four would create two reciprocal pairs if used as a recipient list.
+        monkeypatch.setattr("store.random.SystemRandom.shuffle", lambda rng, users: users.reverse())
+
     panel, game_id = await telegram.create_game()
-    telegram.member_counts[GROUP.id] = 4
-    for user in (1, 2):
+    telegram.member_counts[GROUP.id] = participant_count + 1
+    for user in range(1, participant_count):
         await telegram.register(game_id, user)
-    (name,) = await telegram.say(3, private(3), f"/start {game_id}")
-    (wishes,) = await telegram.say(3, private(3), "Учасник 3", reply=name)
+    final_chat = private(participant_count)
+    (name,) = await telegram.say(participant_count, final_chat, f"/start {game_id}")
+    (wishes,) = await telegram.say(
+        participant_count, final_chat, f"Учасник {participant_count}", reply=name
+    )
     assert telegram.store.game(game_id)["status"] == "open"
 
-    confirmation, *results = await telegram.say(3, private(3), "Книжка 3", reply=wishes)
+    confirmation, *results = await telegram.say(
+        participant_count, final_chat, f"Книжка {participant_count}", reply=wishes
+    )
     assert confirmation.text == "На цьому дякую, бігом вертайся в чат!"
     assert telegram.store.game(game_id)["status"] == "drawn"
-    assert {message.chat.id for message in results} == {1, 2, 3}
-    assert len(results) == 3
-    assert all(message.chat.type == ChatType.PRIVATE for message in results)
+    participants = set(range(1, participant_count + 1))
+    assert len(results) == participant_count
+    assert {message.chat.id for message in results} == participants
+    recipients = {}
+    for message in results:
+        assert message.chat.type == ChatType.PRIVATE
+        giver = message.chat.id
+        recipient = telegram.store.participant(game_id, giver)["recipient_id"]
+        assert f"Подарунок від тебе отримає Учасник {recipient}." in message.text
+        recipients[giver] = recipient
+
+    visited = set()
+    user = 1
+    for _ in participants:
+        assert user not in visited
+        visited.add(user)
+        user = recipients[user]
+    assert user == 1
+    assert visited == participants
     assert await telegram.click(10, panel, "draw", game_id) == []
     assert "недоступна" in telegram.last_alert().text
 
