@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import re
+from contextlib import suppress
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ChatType
@@ -313,9 +314,57 @@ async def registration_reply(message: Message, bot: Bot, store: Store):
     except GameError as error:
         await message.answer(str(error))
         return
-    if not was_ready and participant["wishes"] is not None:
-        await refresh_panel(bot, store, game_id)
-    await show_registration(bot, store, participant, wishes_saved=field == "wishes")
+    newly_ready = not was_ready and participant["wishes"] is not None
+    try:
+        await show_registration(bot, store, participant, wishes_saved=field == "wishes")
+    finally:
+        if newly_ready and not await draw_if_ready(bot, store, store.game(game_id)):
+            await refresh_panel(bot, store, game_id)
+
+
+async def draw_game(bot, store, game_id, chat_id, organizer_id):
+    store.management_target(game_id, chat_id, organizer_id, "draw")
+    expected_count = await bot.get_chat_member_count(chat_id) - 1
+    return store.manage(game_id, chat_id, organizer_id, "draw", expected_count=expected_count)
+
+
+async def publish_game_update(bot, store, game_id, givers):
+    await refresh_panel(bot, store, game_id)
+    for user_id in givers:
+        try:
+            try:
+                await send_result(bot, store, game_id, user_id)
+            except TelegramRetryAfter as error:
+                await asyncio.sleep(error.retry_after)
+                await send_result(bot, store, game_id, user_id)
+        except TelegramAPIError:
+            log.warning("Could not deliver a private result for game %s", game_id)
+
+
+async def draw_if_ready(bot, store, game):
+    game_id = game["id"]
+    if game["status"] != "open" or len(store.ready_users(game_id)) < store.minimum_participants:
+        return False
+    try:
+        givers = await draw_game(bot, store, game_id, game["chat_id"], game["organizer_id"])
+    except GameError:
+        return False
+    except TelegramAPIError as error:
+        log.warning("Could not check member count in chat %s: %s", game["chat_id"], error)
+        return False
+    await publish_game_update(bot, store, game_id, givers)
+    return True
+
+
+async def check_open_games(bot, store):
+    for game in store.open_games():
+        await draw_if_ready(bot, store, game)
+
+
+async def retry_automatic_draws(bot, store):
+    while True:
+        await check_open_games(bot, store)
+        await asyncio.sleep(60)
 
 
 @router.callback_query(F.data.regexp(rf"^(draw|cancel|finish):{GAME_ID}$"))
@@ -327,11 +376,10 @@ async def manage_game(callback: CallbackQuery, bot: Bot, store: Store):
     chat_id = callback.message.chat.id
     organizer_id = callback.from_user.id
     try:
-        expected_count = None
         if action == "draw":
-            store.management_target(game_id, chat_id, organizer_id, action)
-            expected_count = await bot.get_chat_member_count(chat_id) - 1
-        givers = store.manage(game_id, chat_id, organizer_id, action, expected_count=expected_count)
+            givers = await draw_game(bot, store, game_id, chat_id, organizer_id)
+        else:
+            givers = store.manage(game_id, chat_id, organizer_id, action)
     except GameError as error:
         await callback.answer(str(error), show_alert=True)
         return
@@ -343,16 +391,7 @@ async def manage_game(callback: CallbackQuery, bot: Bot, store: Store):
         await callback.answer()
     except TelegramAPIError as error:
         log.warning("Could not acknowledge game action for %s: %s", game_id, error)
-    await refresh_panel(bot, store, game_id)
-    for user_id in givers:
-        try:
-            try:
-                await send_result(bot, store, game_id, user_id)
-            except TelegramRetryAfter as error:
-                await asyncio.sleep(error.retry_after)
-                await send_result(bot, store, game_id, user_id)
-        except TelegramAPIError:
-            log.warning("Could not deliver a private result for game %s", game_id)
+    await publish_game_update(bot, store, game_id, givers)
 
 
 @router.callback_query(F.data.regexp(rf"^(name|wishes|leave|result):{GAME_ID}$"))
@@ -395,9 +434,15 @@ async def main():
     dispatcher.include_router(router)
     try:
         async with Bot(token) as bot:
-            await dispatcher.start_polling(
-                bot, store=store, handle_as_tasks=False, close_bot_session=False
-            )
+            retry_task = asyncio.create_task(retry_automatic_draws(bot, store))
+            try:
+                await dispatcher.start_polling(
+                    bot, store=store, handle_as_tasks=False, close_bot_session=False
+                )
+            finally:
+                retry_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await retry_task
     finally:
         store.db.close()
 

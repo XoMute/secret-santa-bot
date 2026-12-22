@@ -9,7 +9,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, GetChatMemberCount, GetMe, SendMessage
 from aiogram.types import Chat, ForceReply, InlineKeyboardMarkup, Message, Update, User
 
-from bot import router
+from bot import check_open_games, router
 from store import Store
 
 
@@ -34,7 +34,7 @@ class Telegram(BaseSession):
         self.requests = []
         self.messages = []
         self.chats = {}
-        self.member_counts = {GROUP.id: 4, OTHER_GROUP.id: 4}
+        self.member_counts = {GROUP.id: 5, OTHER_GROUP.id: 5}
         self.failures = []
         result_type = GetMe.__returning__
         required_flags = {
@@ -131,6 +131,10 @@ class Telegram(BaseSession):
             user, chat, f"Книжка {user}", reply=wishes_prompt, username=username
         )
         return profile
+
+    async def draw_with_three_members(self, panel, game_id):
+        self.member_counts[panel.chat.id] = 4
+        return await self.click(10, panel, "draw", game_id)
 
     def last_alert(self):
         return next(
@@ -381,6 +385,7 @@ async def test_member_count_error_leaves_game_open_for_retry(telegram):
     panel, game_id = await telegram.create_game()
     for user in (1, 2, 3):
         await telegram.register(game_id, user)
+    telegram.member_counts[GROUP.id] = 4
     telegram.failures.append((
         lambda request: isinstance(request, GetChatMemberCount),
         lambda request: TelegramBadRequest(request, "member count unavailable"),
@@ -391,6 +396,49 @@ async def test_member_count_error_leaves_game_open_for_retry(telegram):
     assert len(await telegram.click(10, panel, "draw", game_id)) == 3
 
 
+async def test_last_completed_registration_automatically_draws_and_notifies_each_player(telegram):
+    panel, game_id = await telegram.create_game()
+    telegram.member_counts[GROUP.id] = 4
+    for user in (1, 2):
+        await telegram.register(game_id, user)
+    (name,) = await telegram.say(3, private(3), f"/start {game_id}")
+    (wishes,) = await telegram.say(3, private(3), "Учасник 3", reply=name)
+    assert telegram.store.game(game_id)["status"] == "open"
+
+    confirmation, *results = await telegram.say(3, private(3), "Книжка 3", reply=wishes)
+    assert confirmation.text == "На цьому дякую, бігом вертайся в чат!"
+    assert telegram.store.game(game_id)["status"] == "drawn"
+    assert {message.chat.id for message in results} == {1, 2, 3}
+    assert len(results) == 3
+    assert all(message.chat.type == ChatType.PRIVATE for message in results)
+    assert await telegram.click(10, panel, "draw", game_id) == []
+    assert "недоступна" in telegram.last_alert().text
+
+
+async def test_periodic_check_retries_automatic_draw_without_duplicate_messages(telegram):
+    _, game_id = await telegram.create_game()
+    for user in (1, 2, 3):
+        await telegram.register(game_id, user)
+    assert telegram.store.game(game_id)["status"] == "open"
+
+    telegram.member_counts[GROUP.id] = 4
+    telegram.failures.append((
+        lambda request: isinstance(request, GetChatMemberCount),
+        lambda request: TelegramBadRequest(request, "member count unavailable"),
+    ))
+    messages_before = len(telegram.messages)
+    await check_open_games(telegram.bot, telegram.store)
+    assert telegram.store.game(game_id)["status"] == "open"
+    assert len(telegram.messages) == messages_before
+
+    await check_open_games(telegram.bot, telegram.store)
+    await check_open_games(telegram.bot, telegram.store)
+    assert telegram.store.game(game_id)["status"] == "drawn"
+    results = telegram.messages[messages_before:]
+    assert len(results) == 3
+    assert {message.chat.id for message in results} == {1, 2, 3}
+
+
 async def test_draw_notifies_only_ready_players_and_preserves_result(telegram):
     panel, game_id = await telegram.create_game()
     for user, username in [(1, None), (2, "dmytro"), (3, None)]:
@@ -399,7 +447,7 @@ async def test_draw_notifies_only_ready_players_and_preserves_result(telegram):
     (no_results,) = await telegram.say(1, private(1), "/recipient")
     assert "долучитися" in no_results.text
 
-    messages = await telegram.click(10, panel, "draw", game_id)
+    messages = await telegram.draw_with_three_members(panel, game_id)
     assert {message.chat.id for message in messages} == {1, 2, 3}
     assert len(messages) == 3
     for message in messages:
@@ -429,7 +477,7 @@ async def test_identical_names_are_distinguished_by_telegram_user_id(telegram):
         (wishes,) = await telegram.say(user, chat, "Дмитро", reply=name, username=username)
         await telegram.say(user, chat, f"Книжка {user}", reply=wishes, username=username)
 
-    results = await telegram.click(10, panel, "draw", game_id)
+    results = await telegram.draw_with_three_members(panel, game_id)
     assert len(results) == 3
     for message in results:
         recipient = telegram.store.participant(game_id, message.chat.id)["recipient_id"]
@@ -443,7 +491,7 @@ async def test_finished_game_reveals_the_giver_privately_through_old_button_and_
     for user in (1, 2, 3):
         await telegram.register(game_id, user, username=f"member_{user}")
 
-    drawn = await telegram.click(10, panel, "draw", game_id)
+    drawn = await telegram.draw_with_three_members(panel, game_id)
     original = next(message for message in drawn if message.chat.id == 1)
     santa = next(
         user for user in (2, 3)
@@ -494,8 +542,8 @@ async def test_result_menu_isolated_by_group_for_same_participant(telegram):
     for game_id in (first, second):
         for user in (1, 2, 3):
             await telegram.register(game_id, user)
-    await telegram.click(10, first_panel, "draw", first)
-    await telegram.click(10, second_panel, "draw", second)
+    await telegram.draw_with_three_members(first_panel, first)
+    await telegram.draw_with_three_members(second_panel, second)
     (menu,) = await telegram.say(1, private(1), "/recipient")
     buttons = {button.text: button.callback_data for row in menu.reply_markup.inline_keyboard for button in row}
     assert buttons == {GROUP.title: f"result:{first}", OTHER_GROUP.title: f"result:{second}"}
@@ -548,7 +596,7 @@ async def test_delivery_failure_does_not_lose_assignments(telegram, reason):
         return TelegramRetryAfter(method, "rate limited", retry_after=0)
 
     telegram.failures.append((is_first_recipient, failure))
-    delivered = await telegram.click(10, panel, "draw", game_id)
+    delivered = await telegram.draw_with_three_members(panel, game_id)
     assert {message.chat.id for message in delivered} == ({2, 3} if reason == "blocked" else {1, 2, 3})
     (recovered,) = await telegram.say(1, private(1), f"/start {game_id}")
     recipient = telegram.store.recipient(game_id, 1)
@@ -567,6 +615,6 @@ async def test_draw_continues_when_group_update_fails(telegram, operation):
         lambda method: isinstance(method, operation),
         lambda method: TelegramBadRequest(method, "message no longer available"),
     ))
-    messages = await telegram.click(10, panel, "draw", game_id)
+    messages = await telegram.draw_with_three_members(panel, game_id)
     assert {message.chat.id for message in messages} == {1, 2, 3}
     assert telegram.store.game(game_id)["status"] == "drawn"

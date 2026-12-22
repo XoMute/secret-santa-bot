@@ -79,6 +79,9 @@ class Store:
             (chat_id,),
         ).fetchone()
 
+    def open_games(self):
+        return self.db.execute("SELECT * FROM games WHERE status = 'open'").fetchall()
+
     def create(self, chat_id, title, organizer_id, budget):
         with self.transaction():
             return self._create_game(chat_id, title, organizer_id, budget)
