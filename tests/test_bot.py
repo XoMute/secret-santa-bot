@@ -196,8 +196,13 @@ async def test_only_initiator_can_reply_to_latest_budget_prompt(telegram):
     assert telegram.store.current_game(GROUP.id)["id"] == game["id"]
 
 
-async def test_group_start_asks_budget_immediately(telegram):
-    (prompt,) = await telegram.say(10, GROUP, "/start@test_santa_bot")
+async def test_group_start_shows_button_before_asking_budget(telegram):
+    (menu,) = await telegram.say(10, GROUP, "/start@test_santa_bot")
+    (start,) = menu.reply_markup.inline_keyboard[0]
+    assert start.text == "Запрягай оленів"
+    assert "бюджет" not in menu.text
+    assert telegram.store.current_game(GROUP.id) is None
+    (prompt,) = await telegram.click(10, menu, start.callback_data)
     assert "який бюджет подарунка?" in prompt.text
     assert telegram.store.current_game(GROUP.id) is None
     (panel,) = await telegram.say(10, GROUP, "1000", reply=prompt)

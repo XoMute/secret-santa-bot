@@ -159,7 +159,10 @@ async def publish_panel(message, bot, store, game):
 
 
 @router.message(F.chat.type.in_(GROUPS), Command("santa"))
-async def group_command(message: Message, bot: Bot, store: Store):
+@router.message(F.chat.type.in_(GROUPS), CommandStart())
+async def group_command(message: Message, command: CommandObject, bot: Bot, store: Store):
+    if command.command == "start" and command.args is not None:
+        return
     game = store.current_game(message.chat.id)
     if game is not None:
         await publish_panel(message, bot, store, game)
@@ -184,12 +187,7 @@ async def ask_budget(message, user, bot, store):
 
 
 @router.message(F.chat.type.in_(GROUPS), F.text.regexp(r"(?i)^\s*запрягай\s+оленів[.!\s]*$"))
-@router.message(F.chat.type.in_(GROUPS), CommandStart())
-async def start_game_message(
-    message: Message, bot: Bot, store: Store, command: CommandObject | None = None
-):
-    if command is not None and command.args is not None:
-        return
+async def start_game_phrase(message: Message, bot: Bot, store: Store):
     if message.sender_chat or message.from_user is None:
         await message.reply("Щоб почати гру, напиши від свого імені.")
         return
