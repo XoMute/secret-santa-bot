@@ -138,7 +138,7 @@ def test_test_mode_requires_two_and_assigns_them_to_each_other(tmp_path):
 
 
 @pytest.mark.parametrize("ready_count", [3, 4, 25])
-def test_draw_is_a_bijection_without_self_assignments_and_cannot_be_repeated(db, game, ready_count):
+def test_draw_creates_one_cycle_and_cannot_be_repeated(db, game, ready_count):
     ready = set(range(1, ready_count + 1))
     for user in ready:
         register(db, game, user)
@@ -147,7 +147,16 @@ def test_draw_is_a_bijection_without_self_assignments_and_cannot_be_repeated(db,
     assert set(db.manage(game, GROUP, ORGANIZER, "draw")) == ready
     recipients = {user: db.participant(game, user)["recipient_id"] for user in ready}
     assert set(recipients.values()) == ready
-    assert all(user != recipient for user, recipient in recipients.items())
+    assert all(recipients[recipient] != user for user, recipient in recipients.items())
+    first = min(ready)
+    user = first
+    visited = set()
+    for _ in ready:
+        assert user not in visited
+        visited.add(user)
+        user = recipients[user]
+    assert user == first
+    assert visited == ready
     assert db.recipient(game, incomplete) is None
     for user, recipient in recipients.items():
         assert db.recipient(game, user)["wishes"] == f"Побажання {recipient}"

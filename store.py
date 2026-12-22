@@ -246,13 +246,12 @@ class Store:
                 if len(givers) < self.minimum_participants:
                     minimum = "двоє" if self.minimum_participants == 2 else "троє"
                     raise GameError(f"Для жеребкування потрібні щонайменше {minimum} готових учасників.")
-                recipients = givers.copy()
-                rng = random.SystemRandom()
-                while any(giver == recipient for giver, recipient in zip(givers, recipients)):
-                    rng.shuffle(recipients)
+                circle = givers.copy()
+                random.SystemRandom().shuffle(circle)
+                recipients = circle[1:] + circle[:1]
                 self.db.executemany(
                     "UPDATE participants SET recipient_id = ? WHERE game_id = ? AND user_id = ?",
-                    [(recipient, game_id, giver) for giver, recipient in zip(givers, recipients)],
+                    [(recipient, game_id, giver) for giver, recipient in zip(circle, recipients)],
                 )
 
             self.db.execute("UPDATE games SET status = ? WHERE id = ?", (next_status, game_id))
