@@ -63,6 +63,30 @@ def test_rejoining_updates_username_without_clearing_registration(db, game):
     assert db.ready_users(game) == [1]
 
 
+def test_budget_prompt_survives_reopen_and_only_first_submission_creates_game(db, tmp_path):
+    assert db.reserve_budget_prompt(GROUP, ORGANIZER)
+    assert not db.reserve_budget_prompt(GROUP, 20)
+    db.set_budget_prompt(GROUP, 100)
+
+    reopened = Store(tmp_path / "santa.sqlite3")
+    with closing(reopened.db):
+        reopened.clear_unsent_budget_prompts()
+        assert not reopened.reserve_budget_prompt(GROUP, 20)
+        assert reopened.submit_budget(GROUP, "Санта", 101, 2000) is None
+        game = reopened.submit_budget(GROUP, "Санта", 100, 1000)
+        assert (game["organizer_id"], game["budget"]) == (ORGANIZER, 1000)
+        assert reopened.submit_budget(GROUP, "Санта", 100, 2000) is None
+        assert reopened.budget_prompt(GROUP) is None
+
+
+def test_unsent_budget_prompt_can_be_retried(db):
+    assert db.reserve_budget_prompt(GROUP, ORGANIZER)
+    db.release_budget_prompt(GROUP)
+    assert db.reserve_budget_prompt(GROUP, 20)
+    db.clear_unsent_budget_prompts()
+    assert db.reserve_budget_prompt(GROUP, ORGANIZER)
+
+
 def test_prompt_is_private_replaced_and_consumed(db, game):
     db.join(game, 1, None)
     db.set_prompt(1, 5, game, "name")

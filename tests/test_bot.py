@@ -6,7 +6,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, GetMe, SendMessage
+from aiogram.methods import AnswerCallbackQuery, EditMessageReplyMarkup, EditMessageText, GetMe, SendMessage
 from aiogram.types import Chat, ForceReply, InlineKeyboardMarkup, Message, Update, User
 
 from bot import router
@@ -58,7 +58,7 @@ class Telegram(BaseSession):
                 raise failure(method)
         if isinstance(method, GetMe):
             return self.bot_info
-        if isinstance(method, (AnswerCallbackQuery, EditMessageText)):
+        if isinstance(method, (AnswerCallbackQuery, EditMessageReplyMarkup, EditMessageText)):
             return True
         assert isinstance(method, SendMessage), type(method)
         markup = method.reply_markup
@@ -180,20 +180,37 @@ async def test_group_command_scope_and_republishing(telegram):
     assert telegram.store.game(game_id)["message_id"] == republished.message_id
 
 
-async def test_only_initiator_can_reply_to_latest_budget_prompt(telegram):
-    (first,) = await telegram.say(10, GROUP, "Запрягай оленів!")
-    (latest,) = await telegram.say(10, GROUP, "запрягай оленів")
-    (other,) = await telegram.say(11, GROUP, "Запрягай оленів")
-    assert "який бюджет подарунка?" in latest.text
-    assert isinstance(telegram.requests[-1].reply_markup, ForceReply)
-    assert await telegram.say(11, GROUP, "1000", reply=latest) == []
-    assert await telegram.say(10, GROUP, "1000", reply=first) == []
-    assert await telegram.say(10, OTHER_GROUP, "1000", reply=latest) == []
-    await telegram.say(10, GROUP, "1450", reply=latest)
+async def test_first_valid_budget_reply_from_any_member_wins(telegram):
+    (first_menu,) = await telegram.say(10, GROUP, "/start")
+    (second_menu,) = await telegram.say(11, GROUP, "/santa")
+    (prompt,) = await telegram.click(10, first_menu, "start_game")
+    assert prompt.text == "Олені полетіли 🦌\nЯкий бюджет?"
+    questions = [request for request in telegram.requests if isinstance(request, SendMessage)
+                 and request.text == prompt.text]
+    assert len(questions) == 1
+    assert isinstance(questions[0].reply_markup, ForceReply)
+    assert not questions[0].reply_markup.selective
+    removed_buttons = {
+        request.message_id for request in telegram.requests
+        if isinstance(request, EditMessageReplyMarkup) and request.reply_markup is None
+    }
+    assert removed_buttons == {first_menu.message_id, second_menu.message_id}
+
+    assert await telegram.click(11, second_menu, "start_game") == []
+    assert "Який бюджет?" in telegram.last_alert().text
+    (waiting,) = await telegram.say(11, GROUP, "/santa")
+    assert waiting.reply_markup is None
+    (already_started,) = await telegram.say(11, GROUP, "Запрягай оленів")
+    assert already_started.text == waiting.text
+
+    assert await telegram.say(11, OTHER_GROUP, "1000", reply=prompt) == []
+    await telegram.say(10, GROUP, "0", reply=prompt)
+    assert telegram.store.current_game(GROUP.id) is None
+    await telegram.say(11, GROUP, "1450", reply=prompt)
     game = telegram.store.current_game(GROUP.id)
     assert (game["organizer_id"], game["budget"]) == (10, 1450)
-    assert await telegram.say(11, GROUP, "1000", reply=other) == []
-    assert telegram.store.current_game(GROUP.id)["id"] == game["id"]
+    assert await telegram.say(10, GROUP, "2000", reply=prompt) == []
+    assert telegram.store.current_game(GROUP.id)["budget"] == 1450
 
 
 async def test_group_start_shows_button_before_asking_budget(telegram):
@@ -203,7 +220,7 @@ async def test_group_start_shows_button_before_asking_budget(telegram):
     assert "бюджет" not in menu.text
     assert telegram.store.current_game(GROUP.id) is None
     (prompt,) = await telegram.click(10, menu, start.callback_data)
-    assert "який бюджет подарунка?" in prompt.text
+    assert "Який бюджет?" in prompt.text
     assert telegram.store.current_game(GROUP.id) is None
     (panel,) = await telegram.say(10, GROUP, "1000", reply=prompt)
     assert panel.reply_markup.inline_keyboard[0][0].text == "Долучитися"

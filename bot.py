@@ -25,6 +25,7 @@ router = Router()
 GROUPS = {ChatType.GROUP, ChatType.SUPERGROUP}
 GAME_ID = r"[0-9a-f]{32}"
 START_GAME = "Запрягай оленів"
+WAITING_FOR_BUDGET = "Олені вже полетіли. Відповідай на «Який бюджет?»."
 
 
 def keyboard(*rows):
@@ -166,24 +167,39 @@ async def group_command(message: Message, command: CommandObject, bot: Bot, stor
     game = store.current_game(message.chat.id)
     if game is not None:
         await publish_panel(message, bot, store, game)
+    elif store.budget_prompt(message.chat.id) is not None:
+        await message.answer(WAITING_FOR_BUDGET)
     else:
-        await message.answer(
+        start_panel = await message.answer(
             "Готові до Секретного Санти?",
             reply_markup=keyboard([InlineKeyboardButton(text=START_GAME, callback_data="start_game")]),
         )
+        store.remember_start_panel(message.chat.id, start_panel.message_id)
 
 
-async def ask_budget(message, user, bot, store):
-    game = store.current_game(message.chat.id)
+async def ask_budget(message, user, bot, store, *, clicked=False):
+    chat_id = message.chat.id
+    game = store.current_game(chat_id)
     if game is not None:
         await publish_panel(message, bot, store, game)
         return
-    prompt = await message.answer(
-        f"{user.mention_html()}, який бюджет подарунка? Відповідай цілим числом у гривнях.",
-        parse_mode="HTML",
-        reply_markup=ForceReply(selective=True),
-    )
-    store.set_budget_prompt(message.chat.id, user.id, prompt.message_id)
+    if not store.reserve_budget_prompt(chat_id, user.id):
+        raise GameError(WAITING_FOR_BUDGET)
+    try:
+        prompt = await message.answer("Олені полетіли 🦌\nЯкий бюджет?", reply_markup=ForceReply())
+    except TelegramAPIError:
+        store.release_budget_prompt(chat_id)
+        raise
+    store.set_budget_prompt(chat_id, prompt.message_id)
+
+    panel_ids = set(store.take_start_panels(chat_id))
+    if clicked:
+        panel_ids.add(message.message_id)
+    for message_id in panel_ids:
+        try:
+            await bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id)
+        except TelegramAPIError as error:
+            log.warning("Could not remove a start button in chat %s: %s", chat_id, error)
 
 
 @router.message(F.chat.type.in_(GROUPS), F.text.regexp(r"(?i)^\s*запрягай\s+оленів[.!\s]*$"))
@@ -191,7 +207,10 @@ async def start_game_phrase(message: Message, bot: Bot, store: Store):
     if message.sender_chat or message.from_user is None:
         await message.reply("Щоб почати гру, напиши від свого імені.")
         return
-    await ask_budget(message, message.from_user, bot, store)
+    try:
+        await ask_budget(message, message.from_user, bot, store)
+    except GameError as error:
+        await message.reply(str(error))
 
 
 @router.callback_query(F.data == "start_game")
@@ -199,27 +218,28 @@ async def start_game_button(callback: CallbackQuery, bot: Bot, store: Store):
     if not isinstance(callback.message, Message) or callback.message.chat.type not in GROUPS:
         await callback.answer("Почни гру в групі.", show_alert=True)
         return
-    await callback.answer()
-    await ask_budget(callback.message, callback.from_user, bot, store)
+    try:
+        await ask_budget(callback.message, callback.from_user, bot, store, clicked=True)
+    except GameError as error:
+        await callback.answer(str(error), show_alert=True)
+    else:
+        await callback.answer()
 
 
 @router.message(F.chat.type.in_(GROUPS), F.reply_to_message)
 async def budget_reply(message: Message, bot: Bot, store: Store):
-    user = message.from_user
-    if user is None or message.sender_chat or not store.is_budget_prompt(
-        message.chat.id, user.id, message.reply_to_message.message_id
-    ):
+    chat_id = message.chat.id
+    prompt_id = message.reply_to_message.message_id
+    prompt = store.budget_prompt(chat_id)
+    if prompt is None or prompt["message_id"] != prompt_id:
         return
     budget = (message.text or "").strip()
     if not re.fullmatch(r"[0-9]{1,12}", budget) or int(budget) == 0:
         await message.reply("Відповідай на запит бюджету додатним цілим числом, наприклад 1000.")
         return
-    try:
-        game = store.create(message.chat.id, message.chat.title, user.id, int(budget))
-    except GameError as error:
-        await message.reply(str(error))
-        return
-    await publish_panel(message, bot, store, game)
+    game = store.submit_budget(chat_id, message.chat.title, prompt_id, int(budget))
+    if game is not None:
+        await publish_panel(message, bot, store, game)
 
 
 @router.message(F.chat.type == ChatType.PRIVATE, CommandStart())
@@ -349,6 +369,7 @@ async def main():
         os.environ.get("BOT_DB_PATH", "santa.sqlite3"),
         test_mode=os.environ.get("BOT_TEST_MODE") == "1",
     )
+    store.clear_unsent_budget_prompts()
     dispatcher = Dispatcher()
     dispatcher.include_router(router)
     try:

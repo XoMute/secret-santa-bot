@@ -32,6 +32,11 @@ class Store:
                 message_id INTEGER NOT NULL,
                 PRIMARY KEY (chat_id, user_id)
             );
+            CREATE TABLE IF NOT EXISTS start_panels (
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, message_id)
+            );
             CREATE TABLE IF NOT EXISTS participants (
                 game_id TEXT NOT NULL REFERENCES games (id),
                 user_id INTEGER NOT NULL,
@@ -76,30 +81,66 @@ class Store:
 
     def create(self, chat_id, title, organizer_id, budget):
         with self.transaction():
-            if self.current_game(chat_id):
-                raise GameError("У цій групі вже є гра. Команда /santa покаже її стан.")
-            game_id = uuid4().hex
-            self.db.execute(
-                """INSERT INTO games (id, chat_id, title, organizer_id, budget)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (game_id, chat_id, title, organizer_id, budget),
-            )
-            self.db.execute("DELETE FROM budget_prompts WHERE chat_id = ?", (chat_id,))
-            return self.game(game_id)
+            return self._create_game(chat_id, title, organizer_id, budget)
 
-    def set_budget_prompt(self, chat_id, user_id, message_id):
+    def _create_game(self, chat_id, title, organizer_id, budget):
+        if self.current_game(chat_id):
+            raise GameError("У цій групі вже є гра. Команда /santa покаже її стан.")
+        game_id = uuid4().hex
         self.db.execute(
-            """INSERT INTO budget_prompts (chat_id, user_id, message_id) VALUES (?, ?, ?)
-               ON CONFLICT (chat_id, user_id) DO UPDATE SET message_id = excluded.message_id""",
-            (chat_id, user_id, message_id),
+            """INSERT INTO games (id, chat_id, title, organizer_id, budget)
+               VALUES (?, ?, ?, ?, ?)""",
+            (game_id, chat_id, title, organizer_id, budget),
+        )
+        self.db.execute("DELETE FROM budget_prompts WHERE chat_id = ?", (chat_id,))
+        return self.game(game_id)
+
+    def budget_prompt(self, chat_id):
+        return self.db.execute(
+            """SELECT user_id, message_id FROM budget_prompts
+               WHERE chat_id = ? ORDER BY message_id DESC LIMIT 1""",
+            (chat_id,),
+        ).fetchone()
+
+    def reserve_budget_prompt(self, chat_id, user_id):
+        with self.transaction():
+            if self.current_game(chat_id) or self.budget_prompt(chat_id) is not None:
+                return False
+            self.db.execute(
+                "INSERT INTO budget_prompts (chat_id, user_id, message_id) VALUES (?, ?, 0)",
+                (chat_id, user_id),
+            )
+            return True
+
+    def set_budget_prompt(self, chat_id, message_id):
+        self.db.execute(
+            "UPDATE budget_prompts SET message_id = ? WHERE chat_id = ? AND message_id = 0",
+            (message_id, chat_id),
         )
 
-    def is_budget_prompt(self, chat_id, user_id, message_id):
-        return self.db.execute(
-            """SELECT 1 FROM budget_prompts
-               WHERE chat_id = ? AND user_id = ? AND message_id = ?""",
-            (chat_id, user_id, message_id),
-        ).fetchone() is not None
+    def release_budget_prompt(self, chat_id):
+        self.db.execute("DELETE FROM budget_prompts WHERE chat_id = ? AND message_id = 0", (chat_id,))
+
+    def clear_unsent_budget_prompts(self):
+        self.db.execute("DELETE FROM budget_prompts WHERE message_id = 0")
+
+    def submit_budget(self, chat_id, title, message_id, budget):
+        with self.transaction():
+            prompt = self.budget_prompt(chat_id)
+            if prompt is None or prompt["message_id"] != message_id:
+                return None
+            return self._create_game(chat_id, title, prompt["user_id"], budget)
+
+    def remember_start_panel(self, chat_id, message_id):
+        self.db.execute("INSERT INTO start_panels VALUES (?, ?)", (chat_id, message_id))
+
+    def take_start_panels(self, chat_id):
+        return [
+            row["message_id"]
+            for row in self.db.execute(
+                "DELETE FROM start_panels WHERE chat_id = ? RETURNING message_id", (chat_id,)
+            ).fetchall()
+        ]
 
     def set_panel(self, game_id, message_id):
         self.db.execute("UPDATE games SET message_id = ? WHERE id = ?", (message_id, game_id))
